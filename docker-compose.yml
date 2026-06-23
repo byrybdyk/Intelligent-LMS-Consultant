@@ -1,0 +1,100 @@
+services:
+  database:
+    container_name: newdex-postgres
+    image: postgres:latest
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - ./config/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh
+    networks:
+      newdex-network:
+        ipv4_address: 172.19.0.2
+
+  
+  minio:
+    container_name: newdex-minio
+    image: minio/minio:RELEASE.2021-10-10T16-53-30Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: root
+      MINIO_ROOT_PASSWORD: root_root
+    volumes:
+      - ./docker-volumes/minio-data:/data
+    networks:
+      newdex-network:
+        ipv4_address: 172.19.0.5
+
+
+  semantic-search-adapter:
+    build: services/semantic-search-adapter
+    container_name: newdex-semantic-search-adapter
+    depends_on:
+      - database
+      - file-service
+      - semantic-search-service
+    networks:
+      newdex-network:
+        ipv4_address: 172.19.0.20
+    environment:
+      PYTHON_SERVICE_URL: http://semantic-search-service:8080
+      FILE_SERVICE_DOWNLOAD_URL_TEMPLATE: http://file-service:8080/api/files/{fileId}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/semantic_search_adapter
+      SPRING_DATASOURCE_USERNAME: semantic_search_adapter
+      SPRING_DATASOURCE_PASSWORD: semantic_search_adapter
+
+  semantic-search-service:
+    build:
+      context: ./services/semantic-search-service/api
+    container_name: newdex-semantic-search-service
+    depends_on:
+      - ollama
+    environment:
+      - OLLAMA_URL=http://newdex-ollama:11434
+    volumes:
+      - ./services/semantic-search-service/materials:/app/materials
+      - chroma_db:/app/chroma_db
+    networks:
+      newdex-network:
+        ipv4_address: 172.19.0.21
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: newdex-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [ gpu ]
+
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - OLLAMA_NUM_GPU=1
+      - OLLAMA_MAX_LOADED_MODELS=1
+      - OLLAMA_KEEP_ALIVE=30m
+      - OLLAMA_FLASH_ATTENTION=1
+    networks:
+      newdex-network:
+        ipv4_address: 172.19.0.100
+# docker exec -it newdex-ollama ollama pull mistral:7b-instruct
+# docker exec -it newdex-ollama ollama pull nomic-embed-text
+
+volumes:
+  ollama_data:
+  chroma_db:
+
+networks:
+  newdex-network:
+    name: newdex-network
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.19.0.0/24
